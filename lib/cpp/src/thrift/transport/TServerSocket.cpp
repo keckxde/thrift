@@ -379,6 +379,10 @@ void TServerSocket::_setup_tcp_sockopts() {
 }
 
 void TServerSocket::listen() {
+  if (listening_) {
+    // listen() has already been called. Ignore in this case...
+    return;
+  }
 #ifdef _WIN32
   TWinsockSingleton::create();
 #endif // _WIN32

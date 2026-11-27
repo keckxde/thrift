@@ -139,7 +139,8 @@ public:
                                    bool read = true,
                                    bool write = true,
                                    bool swap = false,
-                                   bool is_user_struct = false);
+                                   bool is_user_struct = false,
+                                   bool operators = false);
   void generate_struct_definition(std::ostream& out,
                                   std::ostream& force_cpp_out,
                                   t_struct* tstruct,
@@ -155,6 +156,7 @@ public:
                                    bool is_move);
   void generate_assignment_operator(std::ostream& out, t_struct* tstruct);
   void generate_equality_operator(std::ostream& out, t_struct* tstruct);
+  void generate_less_than_operator(std::ostream& out, t_struct* tstruct);
   void generate_move_assignment_operator(std::ostream& out, t_struct* tstruct);
   void generate_assignment_helper(std::ostream& out, t_struct* tstruct, bool is_move);
   void generate_struct_reader(std::ostream& out, t_struct* tstruct, bool pointers = false);
@@ -925,7 +927,7 @@ void t_cpp_generator::generate_forward_declaration(t_struct* tstruct) {
  * @param tstruct The struct definition
  */
 void t_cpp_generator::generate_cpp_struct(t_struct* tstruct, bool is_exception) {
-  generate_struct_declaration(f_types_, tstruct, is_exception, false, true, true, true, true);
+  generate_struct_declaration(f_types_, tstruct, is_exception, false, true, true, true, true, !gen_no_default_operators_);
   generate_struct_definition(f_types_impl_, f_types_impl_, tstruct, true, true, false);
 
   std::ostream& out = (gen_templates_ ? f_types_tcc_ : f_types_impl_);
@@ -934,6 +936,7 @@ void t_cpp_generator::generate_cpp_struct(t_struct* tstruct, bool is_exception) 
   generate_struct_swap(f_types_impl_, tstruct);
   if (!gen_no_default_operators_) {
     generate_equality_operator(f_types_impl_, tstruct);
+    generate_less_than_operator(f_types_impl_, tstruct);
   }
   if (!gen_no_constructors_) {
     generate_copy_constructor(f_types_impl_, tstruct, is_exception);
@@ -983,6 +986,44 @@ void t_cpp_generator::generate_equality_operator(std::ostream& out, t_struct* ts
   indent(out) << "return true;" << '\n';
   scope_down(out);
   out << '\n';
+}
+
+void t_cpp_generator::generate_less_than_operator(std::ostream& out, t_struct* tstruct) {
+  indent(out) << "bool " << tstruct->get_name() << "::operator<(const " << tstruct->get_name()
+              << "& rhs) const {" << '\n';
+  indent_up();
+  const vector<t_field*>& members = tstruct->get_members();
+  // eliminate compiler unused warning
+  if (members.empty())
+    indent(out) << "(void) rhs;" << '\n';
+
+  vector<t_field*>::const_iterator f_iter;
+  for (f_iter = members.begin(); f_iter != members.end(); ++f_iter) {
+    // Most existing Thrift code does not use isset or optional/required,
+    // so we treat "default" fields as required.
+    if ((*f_iter)->get_req() == t_field::T_OPTIONAL) {
+      indent(out) << "if (!__isset." << (*f_iter)->get_name() << " && rhs.__isset."
+                  << (*f_iter)->get_name() << ")" << '\n';
+      indent(out) << "  return true;" << '\n';
+      indent(out) << "if (__isset." << (*f_iter)->get_name() << " && !rhs.__isset."
+                  << (*f_iter)->get_name() << ")" << '\n';
+      indent(out) << "  return false;" << '\n';
+      indent(out) << "if (__isset." << (*f_iter)->get_name() << " && rhs.__isset."
+                  << (*f_iter)->get_name() << ") {" << '\n';
+      indent_up();
+    }
+    indent(out) << "if (" << (*f_iter)->get_name() << " < rhs." << (*f_iter)->get_name() << ")" << '\n';
+    indent(out) << "  return true;" << '\n';
+    indent(out) << "if (!(" << (*f_iter)->get_name() << " == rhs." << (*f_iter)->get_name() << "))" << '\n';
+    indent(out) << "  return false;" << '\n';
+    if ((*f_iter)->get_req() == t_field::T_OPTIONAL) {
+      indent_down();
+      indent(out) << "}" << '\n';
+    }
+  }
+  indent(out) << "return false;" << '\n';
+  indent_down();
+  indent(out) << "}" << '\n' << '\n';
 }
 
 bool t_cpp_generator::has_field_with_default_value(t_struct* tstruct)
@@ -1214,7 +1255,8 @@ void t_cpp_generator::generate_struct_declaration(ostream& out,
                                                   bool read,
                                                   bool write,
                                                   bool swap,
-                                                  bool is_user_struct) {
+                                                  bool is_user_struct,
+                                                  bool operators) {
   string extends = "";
   if (is_exception) {
     extends = " : public ::apache::thrift::TException";
@@ -1347,7 +1389,7 @@ void t_cpp_generator::generate_struct_declaration(ostream& out,
 
   if (!pointers) {
     // Should we generate default operators?
-    if (!gen_no_default_operators_) {
+    if (operators) {
       // Generate an equality testing operator.
       out << indent() << "bool operator == (const " << tstruct->get_name() << " & "
           << (members.size() > 0 ? "rhs" : "/* rhs */") << ") const;" << '\n';
@@ -1356,11 +1398,8 @@ void t_cpp_generator::generate_struct_declaration(ostream& out,
           << '\n' << indent() << "  return !(*this == rhs);" << '\n' << indent() << "}" << '\n'
           << '\n';
 
-      // Generate the declaration of a less-than operator.  This must be
-      // implemented by the application developer if they wish to use it.  (They
-      // will get a link error if they try to use it without an implementation.)
-      out << indent() << "bool operator < (const " << tstruct->get_name() << " & ) const;" << '\n'
-          << '\n';
+      // Generate the declaration of a less-than operator (implemented in .cpp).
+      out << indent() << "bool operator < (const " << tstruct->get_name() << "& rhs) const;" << '\n' << '\n';
     }
   }
 
@@ -2087,6 +2126,16 @@ void t_cpp_generator::generate_service_helpers(t_service* tservice) {
     generate_struct_definition(out, f_service_, ts, false);
     generate_struct_reader(out, ts);
     generate_struct_writer(out, ts);
+    if (!gen_no_constructors_) {
+      generate_copy_constructor(f_service_, ts, false);
+      if (gen_moveable_) {
+        generate_move_constructor(f_service_, ts, false);
+      }
+      generate_assignment_operator(f_service_, ts);
+      if (gen_moveable_) {
+        generate_move_assignment_operator(f_service_, ts);
+      }
+    }
 
     ts->set_name(tservice->get_name() + "_" + (*f_iter)->get_name() + "_pargs");
     generate_struct_declaration(f_header_, ts, false, true, false, true);
@@ -3534,6 +3583,16 @@ void t_cpp_generator::generate_function_helpers(t_service* tservice, t_function*
   generate_struct_definition(out, f_service_, &result, false);
   generate_struct_reader(out, &result);
   generate_struct_result_writer(out, &result);
+  if (!gen_no_constructors_) {
+    generate_copy_constructor(f_service_, &result, false);
+    if (gen_moveable_) {
+      generate_move_constructor(f_service_, &result, false);
+    }
+    generate_assignment_operator(f_service_, &result);
+    if (gen_moveable_) {
+      generate_move_assignment_operator(f_service_, &result);
+    }
+  }
 
   result.set_name(tservice->get_name() + "_" + tfunction->get_name() + "_presult");
   generate_struct_declaration(f_header_, &result, false, true, true, gen_cob_style_);
